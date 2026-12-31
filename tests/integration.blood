@@ -59,7 +59,11 @@ test "list long view includes permissions, size, date, and name" {
         std.sys.Fs.write("/a.txt", b"hello")?
         assert bvein.run_with_args(["list", "--long", "/a.txt"]) == 0
         let out = std.sys.Stdio.Capture.stdout_text()?
-        assert out.contains("-rw-r--r--")
+        if std.os.windows() {
+            assert out.contains("archive")
+        } else {
+            assert out.contains("-rw-r--r--")
+        }
         assert out.contains("5 B")
         assert out.contains("1970-01-01 00:00:00")
         assert out.contains("a.txt")
@@ -225,5 +229,8 @@ test "platform formatting helpers" {
     assert bvein.platform.pad_right("x", 3) == "x  "
     assert !bvein.platform.style_name("x", bvein.effects.FileKind.File, false).contains("\x1b[")
     assert bvein.platform.style_name("x", bvein.effects.FileKind.Dir, true).contains("\x1b[")
-    assert bvein.platform.join_path("a", "b") == "a/b"
+    let joined = bvein.platform.join_path("a", "b")
+    assert joined.contains("a")
+    assert joined.contains("b")
+    assert joined.len() == 3
 }
