@@ -1,0 +1,111 @@
+namespace bvein.commands
+
+priv struct PreparedFile {
+    path: str
+    raw: Vec<u8>
+    binary: bool
+    lines: Vec<str>
+}
+
+priv fn contains_nul(bytes: [u8]) -> bool {
+    for b in bytes {
+        if b == 0 {
+            return true
+        }
+    }
+    false
+}
+
+priv fn decode_text(bytes: [u8]) -> Option<str> {
+    try {
+        let text = std.text.from_utf8_slice(bytes)?
+        .Some(text)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+}
+
+priv fn split_lines(text: str) -> Vec<str> {
+    let parts = text.split("\n")
+    let out: Vec<str> = []
+    let count = parts.len()
+    if count == 0 {
+        return out
+    }
+    for i in 0..(count - 1) {
+        out.push("${parts[i]}\n")
+    }
+    let last = parts[count - 1]
+    if !last.is_empty() {
+        out.push("$last")
+    }
+    out
+}
+
+priv fn select_lines(lines: Vec<str>, head: Option<u64>, tail: Option<u64>) -> Vec<str> {
+    let total = lines.len()
+    let end = match head {
+        .Some(n) => if n < total { n } else { total },
+        .None => total,
+    }
+    let start = match tail {
+        .Some(n) => if n >= end { 0 } else { end - n },
+        .None => 0,
+    }
+    let out: Vec<str> = []
+    for i in start..end {
+        out.push(lines[i].clone())
+    }
+    out
+}
+
+priv fn digit_count(n: u64) -> u64 {
+    let value = n
+    let width: u64 = 1
+    while value >= 10 {
+        value = value / 10
+        width += 1
+    }
+    width
+}
+
+priv fn run_read(opts: bvein.cli.ReadOptions) needs { bvein.effects.FileSystem, bvein.effects.Terminal } fails { bvein.effects.CliError } {
+    let prepared: Vec<PreparedFile> = []
+    let total_lines: u64 = 0
+    for path in opts.paths {
+        let bytes = bvein.effects.FileSystem.read_file(path)?
+        let decoded = decode_text(bytes)
+        let binary = contains_nul(bytes) || decoded.is_none()
+        if binary && !opts.force {
+            fail bvein.effects.CliError.BinaryFileWarning { path: path.clone() }
+        }
+        if binary {
+            prepared.push(PreparedFile { path: path.clone(), raw: bytes, binary: true, lines: [] })
+        } else {
+            let text = decoded ?? ""
+            let all_lines = split_lines(text)
+            let selected = select_lines(all_lines, opts.head, opts.tail)
+            total_lines += selected.len()
+            prepared.push(PreparedFile { path: path.clone(), raw: bytes, binary: false, lines: selected })
+        }
+    }
+    let width = digit_count(total_lines)
+    let line_no: u64 = 0
+    for item in move prepared {
+        if item.binary {
+            bvein.effects.Terminal.write_raw(item.raw)?
+            continue
+        }
+        let out = ""
+        for line in item.lines {
+            line_no += 1
+            if opts.number {
+                let number = bvein.platform.pad_left("$line_no", width)
+                out.push("$number\t$line")
+            } else {
+                out.push(line)
+            }
+        }
+        bvein.effects.Terminal.print(out)?
+    }
+}

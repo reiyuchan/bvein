@@ -1,0 +1,16 @@
+# Blood build & cache artifacts
+.blood/
+/bvein
+/bv
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+

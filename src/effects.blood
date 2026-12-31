@@ -1,0 +1,222 @@
+namespace bvein.effects
+
+/// Structured failures for the command layer. `main.blood` catches these to
+/// print a clean message and map them to a non-zero exit status.
+pub enum CliError {
+    NotFound { path: str }
+    PermissionDenied { path: str }
+    IsDirectory { path: str }
+    BinaryFileWarning { path: str }
+    InvalidArgs { message: str }
+    Io { path: str, message: str }
+}
+
+pub fn error_message(err: CliError) -> str {
+    match err {
+        CliError.NotFound { path } => "bv: not found: $path\nhint: create it with 'bv touch $path' (use -p for missing parents)\n",
+        CliError.PermissionDenied { path } => "bv: permission denied: $path\n",
+        CliError.IsDirectory { path } => "bv: '$path' is a directory\n",
+        CliError.BinaryFileWarning { path } => "bv: '$path' looks like a binary file\nhint: pass --force to print it anyway\n",
+        CliError.InvalidArgs { message } => "bv: $message\nTry 'bv --help' for usage.\n",
+        CliError.Io { path, message } => "bv: $path: $message\n",
+    }
+}
+
+/// Cross-platform file kind exposed to commands and tests.
+@derive(Copy, Eq)
+pub enum FileKind {
+    File
+    Dir
+    Symlink
+    Other
+}
+
+pub struct DirEntry {
+    pub name: str
+    pub kind: FileKind
+    pub hidden: bool
+}
+
+@derive(Copy)
+pub struct Metadata {
+    pub kind: FileKind
+    pub len: u64
+    pub modified_ns: i64
+    pub mode: u16
+}
+
+priv fn map_io(move error: std.sys.IoError) -> CliError {
+    match error.kind {
+        .NotFound => CliError.NotFound { path: error.path },
+        .Denied | .NotPermitted => CliError.PermissionDenied { path: error.path },
+        .IsDir => CliError.IsDirectory { path: error.path },
+        _ => CliError.Io { path: error.path, message: std.sys.IoKind.message(error.kind) },
+    }
+}
+
+priv fn convert_kind(kind: std.sys.FileKind) -> FileKind {
+    match kind {
+        .File => FileKind.File,
+        .Dir => FileKind.Dir,
+        .Symlink => FileKind.Symlink,
+        .Other => FileKind.Other,
+    }
+}
+
+/// Filesystem boundary: commands never call host filesystem APIs directly.
+pub service FileSystem default FileSystem.Live {
+    fn read_dir(path: str) -> Vec<DirEntry> fails { CliError }
+    fn read_file(path: str) -> Vec<u8> fails { CliError }
+    fn write_file(path: str, bytes: [u8]) fails { CliError }
+    fn create_dir_all(path: str) fails { CliError }
+    fn metadata(path: str) -> Metadata fails { CliError }
+    fn set_times(path: str, atime_ns: i64, mtime_ns: i64) fails { CliError }
+    fn exists(path: str) -> bool
+    fn is_dir(path: str) -> bool
+}
+
+pub layer FileSystem.Live: FileSystem needs { std.sys.Fs } {
+    fn read_dir(path: str) -> Vec<DirEntry> fails { CliError } {
+        let listed = try std.sys.Fs.list(path)
+        let raw = match listed {
+            .Ok(entries) => entries,
+            .Err(error) => fail map_io(move error),
+        }
+        let out: Vec<DirEntry> = []
+        for entry in move raw {
+            let kind = convert_kind(entry.kind)
+            let hidden = entry.hidden
+            out.push(DirEntry { name: entry.name, kind, hidden })
+        }
+        out
+    }
+
+    fn read_file(path: str) -> Vec<u8> fails { CliError } {
+        let outcome = try std.sys.Fs.read(path)
+        match outcome {
+            .Ok(bytes) => bytes,
+            .Err(error) => fail map_io(move error),
+        }
+    }
+
+    fn write_file(path: str, bytes: [u8]) fails { CliError } {
+        let outcome = try std.sys.Fs.write(path, bytes.to_vec())
+        match outcome {
+            .Ok(_) => (),
+            .Err(error) => fail map_io(move error),
+        }
+    }
+
+    fn create_dir_all(path: str) fails { CliError } {
+        let outcome = try std.sys.Fs.make_dir_all(path)
+        match outcome {
+            .Ok(_) => (),
+            .Err(error) => fail map_io(move error),
+        }
+    }
+
+    fn metadata(path: str) -> Metadata fails { CliError } {
+        let outcome = try std.sys.Fs.stat(path)
+        let stat = match outcome {
+            .Ok(stat) => stat,
+            .Err(error) => fail map_io(move error),
+        }
+        Metadata {
+            kind: convert_kind(stat.kind),
+            len: stat.len,
+            modified_ns: stat.modified.ns,
+            mode: stat.mode,
+        }
+    }
+
+    fn set_times(path: str, atime_ns: i64, mtime_ns: i64) fails { CliError } {
+        let atime = std.sys.FileTime.At { value: std.time.Timestamp { ns: atime_ns } }
+        let mtime = std.sys.FileTime.At { value: std.time.Timestamp { ns: mtime_ns } }
+        let outcome = try std.sys.Fs.set_times(path, atime, mtime)
+        match outcome {
+            .Ok(_) => (),
+            .Err(error) => fail map_io(move error),
+        }
+    }
+
+    fn exists(path: str) -> bool {
+        let outcome = try std.sys.Fs.exists(path)
+        match outcome {
+            .Ok(value) => value,
+            .Err(_) => false,
+        }
+    }
+
+    fn is_dir(path: str) -> bool {
+        let outcome = try std.sys.Fs.stat(path)
+        match outcome {
+            .Ok(stat) => stat.kind == std.sys.FileKind.Dir,
+            .Err(_) => false,
+        }
+    }
+}
+
+/// Terminal boundary: output, TTY detection, and color capability.
+pub service Terminal default Terminal.Live {
+    fn print(text: str) fails { CliError }
+    fn eprint(text: str) fails { CliError }
+    fn write_raw(bytes: [u8]) fails { CliError }
+    fn is_tty() -> bool
+    fn supports_color() -> bool
+}
+
+pub layer Terminal.Live: Terminal needs { std.sys.Stdio, std.sys.Env } {
+    fn print(text: str) fails { CliError } {
+        let outcome = try std.sys.Stdio.write_out(text)
+        match outcome {
+            .Ok(_) => (),
+            .Err(error) => fail map_io(move error),
+        }
+    }
+
+    fn eprint(text: str) fails { CliError } {
+        let outcome = try std.sys.Stdio.write_err_bytes(text)
+        match outcome {
+            .Ok(_) => (),
+            .Err(error) => fail map_io(move error),
+        }
+    }
+
+    fn write_raw(bytes: [u8]) fails { CliError } {
+        let outcome = try std.sys.Stdio.write_out(bytes)
+        match outcome {
+            .Ok(_) => (),
+            .Err(error) => fail map_io(move error),
+        }
+    }
+
+    fn is_tty() -> bool {
+        std.sys.Stdio.is_tty(1)
+    }
+
+    fn supports_color() -> bool {
+        if !std.sys.Stdio.is_tty(1) {
+            return false
+        }
+        let no_color = std.sys.Env.var("NO_COLOR") ?? ""
+        if !no_color.is_empty() {
+            return false
+        }
+        let term = std.sys.Env.var("TERM") ?? ""
+        if term == "dumb" {
+            return false
+        }
+        true
+    }
+}
+
+/// Clock boundary used when touching timestamps.
+pub service Clock default Clock.Live {
+    fn now_ns() -> i64
+}
+
+pub layer Clock.Live: Clock needs { std.sys.Clock } {
+    fn now_ns() -> i64 {
+        std.sys.Clock.wall().ns
+    }
+}

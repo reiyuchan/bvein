@@ -1,0 +1,135 @@
+namespace bvein.commands
+
+priv fn is_hidden(entry: bvein.effects.DirEntry) -> bool {
+    entry.hidden || entry.name.starts_with(".")
+}
+
+priv fn sort_entries(mut entries: Vec<bvein.effects.DirEntry>) {
+    entries.sort_by { a, b =>
+        let a_dir = a.kind == bvein.effects.FileKind.Dir
+        let b_dir = b.kind == bvein.effects.FileKind.Dir
+        if a_dir && !b_dir {
+            std.Ordering.Less
+        } else if !a_dir && b_dir {
+            std.Ordering.Greater
+        } else {
+            a.name.cmp(b.name)
+        }
+    }
+}
+
+priv fn visible_entries(path: str, all: bool) -> Vec<bvein.effects.DirEntry> needs { bvein.effects.FileSystem } fails { bvein.effects.CliError } {
+    let raw = bvein.effects.FileSystem.read_dir(path)?
+    let out: Vec<bvein.effects.DirEntry> = []
+    for entry in move raw {
+        if all || !is_hidden(entry) {
+            out.push(entry)
+        }
+    }
+    sort_entries(mut out)
+    out
+}
+
+priv fn long_columns(meta: bvein.effects.Metadata) -> str {
+    let perms = bvein.platform.format_permissions(meta.kind, meta.mode)
+    let size = bvein.platform.format_size(meta.len)
+    let date = bvein.platform.format_timestamp(meta.modified_ns)
+    "${bvein.platform.pad_left(perms, 10)} ${bvein.platform.pad_right(size, 10)} ${date}"
+}
+
+priv fn long_line(dir: str, entry: bvein.effects.DirEntry, color: bool) -> str needs { bvein.effects.FileSystem } fails { bvein.effects.CliError } {
+    let full = bvein.platform.join_path(dir, entry.name)
+    let meta = bvein.effects.FileSystem.metadata(full)?
+    let cols = long_columns(meta)
+    let styled = bvein.platform.style_name(entry.name, entry.kind, color)
+    "$cols  $styled"
+}
+
+priv fn collect_long(mut out: str, dir: str, entries: Vec<bvein.effects.DirEntry>, color: bool) needs { bvein.effects.FileSystem } fails { bvein.effects.CliError } {
+    for entry in entries {
+        out.push(long_line(dir, entry, color)?)
+        out.push("\n")
+    }
+}
+
+priv fn collect_tree(
+    mut out: str,
+    dir: str,
+    prefix: str,
+    depth: u64,
+    opts: bvein.cli.ListOptions,
+    color: bool,
+) needs { bvein.effects.FileSystem } fails { bvein.effects.CliError } {
+    let allowed = match opts.depth {
+        .Some(max) => depth <= max,
+        .None => true,
+    }
+    if !allowed {
+        return
+    }
+    let entries = visible_entries(dir, opts.all)?
+    let count = entries.len()
+    let index: u64 = 0
+    for entry in entries {
+        let last = index + 1 == count
+        index += 1
+        let connector = if last { "└── " } else { "├── " }
+        let child_prefix = if last { "    " } else { "│   " }
+        let child_path = bvein.platform.join_path(dir, entry.name)
+        out.push(prefix)
+        out.push(connector)
+        if opts.long {
+            let meta = bvein.effects.FileSystem.metadata(child_path)?
+            out.push(long_columns(meta))
+            out.push("  ")
+        }
+        out.push(bvein.platform.style_name(entry.name, entry.kind, color))
+        out.push("\n")
+        if entry.kind == bvein.effects.FileKind.Dir {
+            let next_prefix = "${prefix}${child_prefix}"
+            collect_tree(mut out, child_path, next_prefix, depth + 1, opts, color)?
+        }
+    }
+}
+
+priv fn run_list(opts: bvein.cli.ListOptions) needs { bvein.effects.FileSystem, bvein.effects.Terminal } fails { bvein.effects.CliError } {
+    let color = !opts.no_color && bvein.effects.Terminal.supports_color()
+    let meta = bvein.effects.FileSystem.metadata(opts.path)?
+    let out = ""
+    if meta.kind != bvein.effects.FileKind.Dir {
+        if opts.tree {
+            out.push(bvein.platform.style_bold(opts.path, color))
+            out.push("\n")
+        } else if opts.long {
+            out.push(bvein.platform.format_permissions(meta.kind, meta.mode))
+            out.push("  ")
+            out.push(bvein.platform.pad_right(bvein.platform.format_size(meta.len), 10))
+            out.push("  ")
+            out.push(bvein.platform.format_timestamp(meta.modified_ns))
+            out.push("  ")
+            out.push(bvein.platform.style_name(opts.path, meta.kind, color))
+            out.push("\n")
+        } else {
+            out.push(bvein.platform.style_name(opts.path, meta.kind, color))
+            out.push("\n")
+        }
+        bvein.effects.Terminal.print(out)?
+        return
+    }
+    if opts.tree {
+        out.push(bvein.platform.style_bold(opts.path, color))
+        out.push("\n")
+        collect_tree(mut out, opts.path, "", 1, opts, color)?
+    } else {
+        let entries = visible_entries(opts.path, opts.all)?
+        if opts.long {
+            collect_long(mut out, opts.path, entries, color)?
+        } else {
+            for entry in entries {
+                out.push(bvein.platform.style_name(entry.name, entry.kind, color))
+                out.push("\n")
+            }
+        }
+    }
+    bvein.effects.Terminal.print(out)?
+}

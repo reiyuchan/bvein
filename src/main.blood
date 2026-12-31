@@ -1,0 +1,29 @@
+namespace bvein
+
+/// Run one CLI invocation with already-provided effect layers. This is the
+/// testable entry point behind `main`.
+pub fn run_with_args(args: Vec<str>) -> u8 needs { bvein.effects.FileSystem, bvein.effects.Terminal, bvein.effects.Clock } {
+    let result: Result<(), bvein.effects.CliError> = try {
+        let cmd = bvein.cli.parse(args)?
+        bvein.commands.dispatch(cmd)?
+    }
+    match result {
+        .Ok(_) => 0,
+        .Err(err) => {
+            let message = bvein.effects.error_message(err)
+            let _ = try {
+                bvein.effects.Terminal.eprint(message)?
+                true
+            } catch {
+                _ => false,
+            }
+            1
+        },
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    provide { bvein.effects.FileSystem.Live, bvein.effects.Terminal.Live, bvein.effects.Clock.Live } {
+        run_with_args(std.os.args())
+    }
+}

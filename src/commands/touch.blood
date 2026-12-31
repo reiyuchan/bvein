@@ -1,0 +1,31 @@
+namespace bvein.commands
+
+priv fn ensure_parent(path: str) needs { bvein.effects.FileSystem } fails { bvein.effects.CliError } {
+    let parent = bvein.platform.parent_or_empty(path)
+    if !parent.is_empty() && !bvein.effects.FileSystem.exists(parent) {
+        bvein.effects.FileSystem.create_dir_all(parent)?
+    }
+}
+
+priv fn touch_one(path: str, parents: bool, no_create: bool) needs { bvein.effects.FileSystem, bvein.effects.Clock } fails { bvein.effects.CliError } {
+    if bvein.effects.FileSystem.exists(path) {
+        let now = bvein.effects.Clock.now_ns()
+        bvein.effects.FileSystem.set_times(path, now, now)?
+        return
+    }
+    if no_create {
+        return
+    }
+    if parents {
+        ensure_parent(path)?
+    }
+    bvein.effects.FileSystem.write_file(path, b"")?
+    let now = bvein.effects.Clock.now_ns()
+    bvein.effects.FileSystem.set_times(path, now, now)?
+}
+
+priv fn run_touch(opts: bvein.cli.TouchOptions) needs { bvein.effects.FileSystem, bvein.effects.Clock } fails { bvein.effects.CliError } {
+    for path in opts.paths {
+        touch_one(path, opts.parents, opts.no_create)?
+    }
+}

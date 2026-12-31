@@ -1,0 +1,229 @@
+namespace bvein.tests
+
+test "smart default with no args lists current directory" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Env.Test, bvein.effects.FileSystem.Live, bvein.effects.Terminal.Live, bvein.effects.Clock.Live } {
+        std.sys.Fs.write("a.txt", b"hi")?
+        let code = bvein.run_with_args([])
+        assert code == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "a.txt\n"
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+}
+
+test "smart default reads a file and lists a directory" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Env.Test, bvein.effects.FileSystem.Live, bvein.effects.Terminal.Live, bvein.effects.Clock.Live } {
+        std.sys.Fs.write("/a.txt", b"hello\n")?
+        std.sys.Fs.create_dir("/d")?
+        std.sys.Fs.write("/d/x.txt", b"x\n")?
+
+        assert bvein.run_with_args(["/a.txt"]) == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "hello\n"
+
+        std.sys.Stdio.Capture.clear_stdout()
+        assert bvein.run_with_args(["/d"]) == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "x.txt\n"
+    }
+}
+
+test "smart default reports missing path with touch hint" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Env.Test, bvein.effects.FileSystem.Live, bvein.effects.Terminal.Live, bvein.effects.Clock.Live } {
+        let code = bvein.run_with_args(["/missing"])
+        assert code == 1
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        let err = std.sys.Stdio.Capture.stderr_text()?
+        assert err.contains("not found")
+        assert err.contains("bv touch /missing")
+    }
+}
+
+test "list sorts directories first, then names, and filters hidden" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Env.Test, bvein.effects.FileSystem.Live, bvein.effects.Terminal.Live, bvein.effects.Clock.Live } {
+        std.sys.Fs.create_dir("/root")?
+        std.sys.Fs.create_dir("/root/zdir")?
+        std.sys.Fs.create_dir("/root/adir")?
+        std.sys.Fs.write("/root/b.txt", b"b")?
+        std.sys.Fs.write("/root/a.txt", b"a")?
+        std.sys.Fs.write("/root/.hidden", b"h")?
+
+        assert bvein.run_with_args(["list", "/root"]) == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "adir\nzdir\na.txt\nb.txt\n"
+
+        std.sys.Stdio.Capture.clear_stdout()
+        assert bvein.run_with_args(["ls", "-a", "/root"]) == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "adir\nzdir\n.hidden\na.txt\nb.txt\n"
+    }
+}
+
+test "list long view includes permissions, size, date, and name" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Env.Test, bvein.effects.FileSystem.Live, bvein.effects.Terminal.Live, bvein.effects.Clock.Live } {
+        std.sys.Fs.write("/a.txt", b"hello")?
+        assert bvein.run_with_args(["list", "--long", "/a.txt"]) == 0
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("-rw-r--r--")
+        assert out.contains("5 B")
+        assert out.contains("1970-01-01 00:00:00")
+        assert out.contains("a.txt")
+    }
+}
+
+test "list tree view and depth limit" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Env.Test, bvein.effects.FileSystem.Live, bvein.effects.Terminal.Live, bvein.effects.Clock.Live } {
+        std.sys.Fs.make_dir_all("/root/dir/deep")?
+        std.sys.Fs.write("/root/dir/deep/grand.txt", b"g")?
+        std.sys.Fs.write("/root/dir/child.txt", b"c")?
+        std.sys.Fs.write("/root/top.txt", b"t")?
+
+        assert bvein.run_with_args(["list", "-t", "/root"]) == 0
+        let full = std.sys.Stdio.Capture.stdout_text()?
+        let want = "/root\n├── dir\n│   ├── deep\n│   │   └── grand.txt\n│   └── child.txt\n└── top.txt\n"
+        assert full == want
+
+        std.sys.Stdio.Capture.clear_stdout()
+        assert bvein.run_with_args(["list", "--tree", "--depth", "1", "/root"]) == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "/root\n├── dir\n└── top.txt\n"
+
+        std.sys.Stdio.Capture.clear_stdout()
+        assert bvein.run_with_args(["list", "-t", "-d0", "/root"]) == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "/root\n"
+    }
+}
+
+test "list color auto-detects tty and honors --no-color" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Env.Test, bvein.effects.FileSystem.Live, bvein.effects.Terminal.Live, bvein.effects.Clock.Live } {
+        std.sys.Fs.make_dir_all("/root/sub")?
+        std.sys.Stdio.Capture.set_tty(true)
+        assert bvein.run_with_args(["list", "/root"]) == 0
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("\x1b[")
+
+        std.sys.Stdio.Capture.clear_stdout()
+        assert bvein.run_with_args(["list", "--no-color", "/root"]) == 0
+        assert !std.sys.Stdio.Capture.stdout_text()?.contains("\x1b[")
+
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Stdio.Capture.set_tty(false)
+        assert bvein.run_with_args(["list", "/root"]) == 0
+        assert !std.sys.Stdio.Capture.stdout_text()?.contains("\x1b[")
+    }
+}
+
+test "read numbers lines, supports head/tail, and concatenates files" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Env.Test, bvein.effects.FileSystem.Live, bvein.effects.Terminal.Live, bvein.effects.Clock.Live } {
+        std.sys.Fs.write("/a.txt", b"1\n2\n3\n")?
+        std.sys.Fs.write("/b.txt", b"4\n5\n")?
+
+        assert bvein.run_with_args(["read", "-n", "-h", "2", "/a.txt", "/b.txt"]) == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "1\t1\n2\t2\n3\t4\n4\t5\n"
+
+        std.sys.Stdio.Capture.clear_stdout()
+        assert bvein.run_with_args(["read", "--tail", "1", "/a.txt"]) == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "3\n"
+
+        std.sys.Stdio.Capture.clear_stdout()
+        assert bvein.run_with_args(["cat", "/a.txt", "/b.txt"]) == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "1\n2\n3\n4\n5\n"
+
+        std.sys.Stdio.Capture.clear_stdout()
+        assert bvein.run_with_args(["read", "-h", "0", "/a.txt"]) == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+
+        std.sys.Stdio.Capture.clear_stdout()
+        let missing = bvein.run_with_args(["read", "/nope.txt"])
+        assert missing == 1
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("not found")
+    }
+}
+
+test "read guards binary files unless --force" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Env.Test, bvein.effects.FileSystem.Live, bvein.effects.Terminal.Live, bvein.effects.Clock.Live } {
+        let data: Vec<u8> = [0u8, 1u8, 2u8, 255u8]
+        std.sys.Fs.write("/bin.dat", data)?
+
+        let blocked = bvein.run_with_args(["read", "/bin.dat"])
+        assert blocked == 1
+        assert std.sys.Stdio.Capture.stdout_bytes().len() == 0
+        let err = std.sys.Stdio.Capture.stderr_text()?
+        assert err.contains("binary")
+        assert err.contains("--force")
+
+        std.sys.Stdio.Capture.clear_stderr()
+        assert bvein.run_with_args(["read", "--no-color", "--force", "/bin.dat"]) == 0
+        assert std.sys.Stdio.Capture.stdout_bytes() == data
+    }
+}
+
+test "touch creates files, updates timestamps, and honors -p and -c" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Env.Test, bvein.effects.FileSystem.Live, bvein.effects.Terminal.Live, bvein.effects.Clock.Live } {
+        assert bvein.run_with_args(["touch", "/new.txt"]) == 0
+        assert std.sys.Fs.exists("/new.txt")?
+        assert std.sys.Fs.stat("/new.txt")?.len == 0
+        assert std.sys.Fs.stat("/new.txt")?.modified.ns == 0
+
+        std.sys.Clock.Test.advance(std.time.seconds(5))
+        assert bvein.run_with_args(["touch", "/new.txt"]) == 0
+        assert std.sys.Fs.stat("/new.txt")?.modified.ns == 5_000_000_000
+
+        std.sys.Clock.Test.advance(std.time.seconds(3))
+        assert bvein.run_with_args(["touch", "-p", "/a/b/c/file.txt"]) == 0
+        assert std.sys.Fs.exists("/a/b/c/file.txt")?
+        assert std.sys.Fs.stat("/a/b/c/file.txt")?.modified.ns == 8_000_000_000
+
+        let no_parent = bvein.run_with_args(["touch", "/x/y/fail.txt"])
+        assert no_parent == 1
+        assert !(std.sys.Fs.exists("/x/y/fail.txt")?)
+
+        assert bvein.run_with_args(["touch", "-c", "/ghost.txt"]) == 0
+        assert !(std.sys.Fs.exists("/ghost.txt")?)
+
+        assert bvein.run_with_args(["mk", "/one.txt", "/two.txt"]) == 0
+        assert std.sys.Fs.exists("/one.txt")?
+        assert std.sys.Fs.exists("/two.txt")?
+    }
+}
+
+test "global help, version, and invalid arguments" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Env.Test, bvein.effects.FileSystem.Live, bvein.effects.Terminal.Live, bvein.effects.Clock.Live } {
+        assert bvein.run_with_args(["--help"]) == 0
+        let help = std.sys.Stdio.Capture.stdout_text()?
+        assert help.contains("Usage:")
+        assert help.contains("bv list")
+        assert help.contains("bv read")
+        assert help.contains("bv touch")
+
+        std.sys.Stdio.Capture.clear_stdout()
+        assert bvein.run_with_args(["--version"]) == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "bv 0.1.0 (bvein)\n"
+
+        std.sys.Stdio.Capture.clear_stdout()
+        assert bvein.run_with_args(["read"]) == 1
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("read requires at least one file")
+
+        std.sys.Stdio.Capture.clear_stderr()
+        assert bvein.run_with_args(["list", "--bogus"]) == 1
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("unknown option")
+
+        std.sys.Stdio.Capture.clear_stderr()
+        assert bvein.run_with_args(["list", "--depth", "oops"]) == 1
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("invalid --depth")
+    }
+}
+
+test "platform formatting helpers" {
+    assert bvein.platform.format_size(0) == "0 B"
+    assert bvein.platform.format_size(1023) == "1023 B"
+    assert bvein.platform.format_size(1024) == "1.0 KB"
+    assert bvein.platform.format_size(1536) == "1.5 KB"
+    assert bvein.platform.format_size(1048576) == "1.0 MB"
+
+    assert bvein.platform.format_permissions_for(bvein.effects.FileKind.File, 0o644, false) == "-rw-r--r--"
+    assert bvein.platform.format_permissions_for(bvein.effects.FileKind.Dir, 0o755, false) == "drwxr-xr-x"
+    assert bvein.platform.format_permissions_for(bvein.effects.FileKind.Dir, 0, true) == "dir"
+    assert bvein.platform.format_permissions_for(bvein.effects.FileKind.File, 0, true) == "archive"
+    assert bvein.platform.format_permissions_for(bvein.effects.FileKind.File, 0o444, true) == "archive readonly"
+
+    assert bvein.platform.format_timestamp(0) == "1970-01-01 00:00:00"
+    assert bvein.platform.pad_left("7", 3) == "  7"
+    assert bvein.platform.pad_right("x", 3) == "x  "
+    assert !bvein.platform.style_name("x", bvein.effects.FileKind.File, false).contains("\x1b[")
+    assert bvein.platform.style_name("x", bvein.effects.FileKind.Dir, true).contains("\x1b[")
+    assert bvein.platform.join_path("a", "b") == "a/b"
+}

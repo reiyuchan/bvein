@@ -1,0 +1,385 @@
+namespace bvein.cli
+
+pub struct ListOptions {
+    pub path: str
+    pub all: bool
+    pub long: bool
+    pub tree: bool
+    pub depth: Option<u64>
+    pub no_color: bool
+}
+
+pub struct ReadOptions {
+    pub paths: Vec<str>
+    pub number: bool
+    pub head: Option<u64>
+    pub tail: Option<u64>
+    pub force: bool
+    pub no_color: bool
+}
+
+pub struct TouchOptions {
+    pub paths: Vec<str>
+    pub parents: bool
+    pub no_create: bool
+}
+
+pub enum Command {
+    List(ListOptions)
+    Read(ReadOptions)
+    Touch(TouchOptions)
+    Help
+    Version
+}
+
+pub fn version_text() -> str {
+    "bv 0.1.0 (bvein)\n"
+}
+
+pub fn usage() -> str {
+    r#"bvein (bv) — unify ls, cat, and touch
+
+Usage:
+  bv [path]                     Smart default: list a directory, read a file
+  bv list [path]                List directory contents (alias: ls)
+  bv read <file...>             Print files to stdout (alias: cat)
+  bv touch <file...>            Create files or update timestamps (alias: new, mk)
+
+List flags:
+  -a, --all                     Include hidden entries
+  -l, --long                    Detailed table view
+  -t, --tree                    Recursive tree view
+  -d, --depth <n>               Maximum tree recursion depth
+      --no-color                Disable ANSI styling
+
+Read flags:
+  -n, --number                  Prefix lines with right-aligned line numbers
+  -h, --head <n>                Print the first n lines of each file
+  -t, --tail <n>                Print the last n lines of each file
+  -f, --force                   Print binary files without warning
+      --no-color                Disable ANSI styling
+
+Touch flags:
+  -p, --parents                 Create missing parent directories
+  -c, --no-create               Only update timestamps on existing files
+
+Global flags:
+      --help                    Print this usage summary
+      --version                 Print version string
+"#
+}
+priv fn invalid(message: str) -> bvein.effects.CliError {
+    bvein.effects.CliError.InvalidArgs { message: message.clone() }
+}
+
+priv fn parse_u64(value: str, what: str) -> u64 fails { bvein.effects.CliError } {
+    if value.is_empty() {
+        fail invalid("missing value for $what")
+    }
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if b < '0' || b > '9' {
+            fail invalid("invalid $what: '$value' (expected a non-negative integer)")
+        }
+    }
+    std.num.parse_u64(value) ?? fail invalid("invalid $what: '$value'")
+}
+
+priv fn parse_list(args: Vec<str>) -> Command fails { bvein.effects.CliError } {
+    let path = "."
+    let all = false
+    let long = false
+    let tree = false
+    let depth: Option<u64> = .None
+    let no_color = false
+    let i = 0
+    let positional: Vec<str> = []
+    let literal = false
+    while i < args.len() {
+        let arg = args[i]
+        i += 1
+        if literal {
+            positional.push(arg.clone())
+            continue
+        }
+        if arg == "--" {
+            literal = true
+            continue
+        }
+        if arg == "--all" {
+            all = true
+        } else if arg == "--long" {
+            long = true
+        } else if arg == "--tree" {
+            tree = true
+        } else if arg == "--no-color" {
+            no_color = true
+        } else if arg == "--depth" {
+            if i >= args.len() {
+                fail invalid("missing value for --depth")
+            }
+            depth = .Some(parse_u64(args[i], "--depth")?)
+            i += 1
+        } else if arg.starts_with("--depth=") {
+            let value = arg[8..]
+            depth = .Some(parse_u64("$value", "--depth")?)
+        } else if arg.starts_with("--") {
+            fail invalid("unknown option '$arg'")
+        } else if arg.starts_with("-") && arg.len() > 1 {
+            let j: u64 = 1
+            while j < arg.len() {
+                let c = arg.byte(j)
+                if c == 'a' {
+                    all = true
+                } else if c == 'l' {
+                    long = true
+                } else if c == 't' {
+                    tree = true
+                } else if c == 'd' {
+                    if j + 1 < arg.len() {
+                        let value = arg[(j + 1)..]
+                        depth = .Some(parse_u64("$value", "--depth")?)
+                        j = arg.len()
+                        break
+                    }
+                    if i >= args.len() {
+                        fail invalid("missing value for --depth")
+                    }
+                    depth = .Some(parse_u64(args[i], "--depth")?)
+                    i += 1
+                } else {
+                    fail invalid("unknown option in '$arg'")
+                }
+                j += 1
+            }
+        } else {
+            positional.push(arg.clone())
+        }
+    }
+    if positional.len() > 1 {
+        fail invalid("list accepts at most one path")
+    }
+    if positional.len() == 1 {
+        path = positional[0].clone()
+    }
+    Command.List(ListOptions { path, all, long, tree, depth, no_color })
+}
+
+priv fn parse_read(args: Vec<str>) -> Command fails { bvein.effects.CliError } {
+    let paths: Vec<str> = []
+    let number = false
+    let head: Option<u64> = .None
+    let tail: Option<u64> = .None
+    let force = false
+    let no_color = false
+    let literal = false
+    let i = 0
+    while i < args.len() {
+        let arg = args[i]
+        i += 1
+        if literal {
+            paths.push(arg.clone())
+            continue
+        }
+        if arg == "--" {
+            literal = true
+            continue
+        }
+        if arg == "--number" {
+            number = true
+        } else if arg == "--head" {
+            if i >= args.len() {
+                fail invalid("missing value for --head")
+            }
+            head = .Some(parse_u64(args[i], "--head")?)
+            i += 1
+        } else if arg.starts_with("--head=") {
+            let value = arg[7..]
+            head = .Some(parse_u64("$value", "--head")?)
+        } else if arg == "--tail" {
+            if i >= args.len() {
+                fail invalid("missing value for --tail")
+            }
+            tail = .Some(parse_u64(args[i], "--tail")?)
+            i += 1
+        } else if arg.starts_with("--tail=") {
+            let value = arg[7..]
+            tail = .Some(parse_u64("$value", "--tail")?)
+        } else if arg == "--force" {
+            force = true
+        } else if arg == "--no-color" {
+            no_color = true
+        } else if arg.starts_with("--") {
+            fail invalid("unknown option '$arg'")
+        } else if arg.starts_with("-") && arg.len() > 1 {
+            let j: u64 = 1
+            while j < arg.len() {
+                let c = arg.byte(j)
+                if c == 'n' {
+                    number = true
+                } else if c == 'f' {
+                    force = true
+                } else if c == 'h' || c == 't' {
+                    let long_name = if c == 'h' { "--head" } else { "--tail" }
+                    let value = if j + 1 < arg.len() {
+                        let rest = arg[(j + 1)..]
+                        j = arg.len()
+                        "$rest"
+                    } else {
+                        if i >= args.len() {
+                            fail invalid("missing value for $long_name")
+                        }
+                        let next = args[i].clone()
+                        i += 1
+                        next
+                    }
+                    if c == 'h' {
+                        head = .Some(parse_u64(value, long_name)?)
+                    } else {
+                        tail = .Some(parse_u64(value, long_name)?)
+                    }
+                    break
+                } else {
+                    fail invalid("unknown option in '$arg'")
+                }
+                j += 1
+            }
+        } else {
+            paths.push(arg.clone())
+        }
+    }
+    if paths.len() == 0 {
+        fail invalid("read requires at least one file")
+    }
+    Command.Read(ReadOptions { paths, number, head, tail, force, no_color })
+}
+
+priv fn parse_touch(args: Vec<str>) -> Command fails { bvein.effects.CliError } {
+    let paths: Vec<str> = []
+    let parents = false
+    let no_create = false
+    let literal = false
+    let i = 0
+    while i < args.len() {
+        let arg = args[i]
+        i += 1
+        if literal {
+            paths.push(arg.clone())
+            continue
+        }
+        if arg == "--" {
+            literal = true
+            continue
+        }
+        if arg == "--parents" {
+            parents = true
+        } else if arg == "--no-create" {
+            no_create = true
+        } else if arg.starts_with("--") {
+            fail invalid("unknown option '$arg'")
+        } else if arg.starts_with("-") && arg.len() > 1 {
+            let j: u64 = 1
+            while j < arg.len() {
+                let c = arg.byte(j)
+                if c == 'p' {
+                    parents = true
+                } else if c == 'c' {
+                    no_create = true
+                } else {
+                    fail invalid("unknown option in '$arg'")
+                }
+                j += 1
+            }
+        } else {
+            paths.push(arg.clone())
+        }
+    }
+    if paths.len() == 0 {
+        fail invalid("touch requires at least one file")
+    }
+    Command.Touch(TouchOptions { paths, parents, no_create })
+}
+
+priv fn resolve_smart(path: str) -> Command needs { bvein.effects.FileSystem } fails { bvein.effects.CliError } {
+    if !bvein.effects.FileSystem.exists(path) {
+        fail bvein.effects.CliError.NotFound { path: path.clone() }
+    }
+    if bvein.effects.FileSystem.is_dir(path) {
+        Command.List(ListOptions {
+            path: path.clone(),
+            all: false,
+            long: false,
+            tree: false,
+            depth: .None,
+            no_color: false,
+        })
+    } else {
+        let paths: Vec<str> = []
+        paths.push(path.clone())
+        Command.Read(ReadOptions {
+            paths,
+            number: false,
+            head: .None,
+            tail: .None,
+            force: false,
+            no_color: false,
+        })
+    }
+}
+
+/// Parse command-line arguments and resolve smart-default paths.
+pub fn parse(args: Vec<str>) -> Command needs { bvein.effects.FileSystem } fails { bvein.effects.CliError } {
+    if args.len() > 0 {
+        for arg in args {
+            if arg == "--" {
+                break
+            }
+            if arg == "--help" {
+                return Command.Help
+            }
+            if arg == "--version" {
+                return Command.Version
+            }
+        }
+        let first = args[0]
+        if first == "list" || first == "ls" {
+            let rest: Vec<str> = []
+            for i in 1..args.len() {
+                rest.push(args[i].clone())
+            }
+            return parse_list(rest)?
+        }
+        if first == "read" || first == "cat" {
+            let rest: Vec<str> = []
+            for i in 1..args.len() {
+                rest.push(args[i].clone())
+            }
+            return parse_read(rest)?
+        }
+        if first == "touch" || first == "new" || first == "mk" {
+            let rest: Vec<str> = []
+            for i in 1..args.len() {
+                rest.push(args[i].clone())
+            }
+            return parse_touch(rest)?
+        }
+        if first == "--" {
+            if args.len() == 1 {
+                return resolve_smart(".")?
+            }
+            if args.len() > 2 {
+                fail invalid("smart default accepts at most one path")
+            }
+            return resolve_smart(args[1])?
+        }
+        if first.starts_with("-") {
+            fail invalid("unknown option '$first'")
+        }
+    } else {
+        return resolve_smart(".")?
+    }
+    if args.len() > 1 {
+        fail invalid("smart default accepts at most one path")
+    }
+    resolve_smart(args[0])?
+}

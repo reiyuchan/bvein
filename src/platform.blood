@@ -1,0 +1,156 @@
+namespace bvein.platform
+
+/// Join path segments with the host platform separator.
+pub fn join_path(base: str, child: str) -> str {
+    std.path.join(base, child)
+}
+
+/// Normalize a path without touching the filesystem.
+pub fn normalize_path(path: str) -> str {
+    std.path.normalize(path)
+}
+
+/// Parent directory of `path`, or "" when there is none.
+pub fn parent_or_empty(path: str) -> str {
+    std.path.parent(path) ?? ""
+}
+
+/// Human-readable byte size using 1024-based units.
+pub fn format_size(bytes: u64) -> str {
+    if bytes < 1024 {
+        return "$bytes B"
+    }
+    let units: [str; 6] = ["KB", "MB", "GB", "TB", "PB", "EB"]
+    let divisor: u64 = 1024
+    let index: u64 = 0
+    while index < units.len() - 1 && bytes / divisor >= 1024 {
+        divisor = divisor * 1024
+        index += 1
+    }
+    let whole = bytes / divisor
+    let remainder = bytes % divisor
+    let tenths = remainder / (divisor / 10)
+    "${whole}.${tenths} ${units[index]}"
+}
+
+priv fn format_posix_mode(kind: bvein.effects.FileKind, mode: u16) -> str {
+    let out = match kind {
+        .Dir => "d",
+        .Symlink => "l",
+        .File => "-",
+        .Other => "?",
+    }
+    let bits: u16 = if mode & 0o7777 == 0 {
+        match kind {
+            .Dir => 0o755,
+            .File => 0o644,
+            .Symlink => 0o777,
+            .Other => 0o644,
+        }
+    } else {
+        mode & 0o7777
+    }
+    let mask: u16 = 0o400
+    for _ in 0..9 {
+        let bit = bits & mask
+        if bit != 0 {
+            if mask == 0o400 || mask == 0o040 || mask == 0o004 {
+                out.push("r")
+            } else if mask == 0o200 || mask == 0o020 || mask == 0o002 {
+                out.push("w")
+            } else {
+                out.push("x")
+            }
+        } else {
+            out.push("-")
+        }
+        mask = mask / 2
+    }
+    out
+}
+
+/// Format permissions/attributes. POSIX gets `drwxr-xr-x`; Windows gets
+/// readable attribute names such as `dir`, `archive`, and `readonly`.
+pub fn format_permissions_for(kind: bvein.effects.FileKind, mode: u16, windows: bool) -> str {
+    if !windows {
+        return format_posix_mode(kind, mode)
+    }
+    let parts: Vec<str> = []
+    match kind {
+        .Dir => parts.push("dir"),
+        .File => parts.push("archive"),
+        .Symlink => parts.push("link"),
+        .Other => parts.push("other"),
+    }
+    if mode != 0 && mode & 0o222 == 0 {
+        parts.push("readonly")
+    }
+    if parts.len() == 0 {
+        return "normal"
+    }
+    std.text.join(parts, " ")
+}
+
+/// Host-aware permissions formatter.
+pub fn format_permissions(kind: bvein.effects.FileKind, mode: u16) -> str {
+    format_permissions_for(kind, mode, std.os.windows())
+}
+
+/// Format a timestamp as UTC `YYYY-MM-DD HH:MM:SS`.
+pub fn format_timestamp(ns: i64) -> str {
+    let timestamp = std.time.Timestamp { ns }
+    let dt = std.time.utc(timestamp)
+    "${std.time.format_date(dt.date)} ${std.time.format_time(dt.time)}"
+}
+
+/// Pad `text` on the left with spaces to at least `width` bytes.
+pub fn pad_left(text: str, width: u64) -> str {
+    if text.len() >= width {
+        return "$text"
+    }
+    let out = ""
+    let missing = width - text.len()
+    for _ in 0..missing {
+        out.push(" ")
+    }
+    out.push(text)
+    out
+}
+
+/// Pad `text` on the right with spaces to at least `width` bytes.
+pub fn pad_right(text: str, width: u64) -> str {
+    if text.len() >= width {
+        return "$text"
+    }
+    let out = "$text"
+    let missing = width - text.len()
+    for _ in 0..missing {
+        out.push(" ")
+    }
+    out
+}
+
+/// Wrap a name in ANSI styling when color output is enabled.
+pub fn style_name(name: str, kind: bvein.effects.FileKind, color: bool) -> str {
+    if !color {
+        return "$name"
+    }
+    let code = match kind {
+        .Dir => "1;34",
+        .Symlink => "36",
+        .File => "0",
+        .Other => "0",
+    }
+    if code == "0" {
+        return "$name"
+    }
+    "\x1b[${code}m$name\x1b[0m"
+}
+
+/// Style a heading such as the tree root.
+pub fn style_bold(text: str, color: bool) -> str {
+    if !color {
+        return "$text"
+    }
+    "\x1b[1m$text\x1b[0m"
+}

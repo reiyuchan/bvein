@@ -1,0 +1,11 @@
+namespace bvein.commands
+
+pub fn dispatch(cmd: bvein.cli.Command) needs { bvein.effects.FileSystem, bvein.effects.Terminal, bvein.effects.Clock } fails { bvein.effects.CliError } {
+    match cmd {
+        bvein.cli.Command.List(opts) => run_list(opts)?,
+        bvein.cli.Command.Read(opts) => run_read(opts)?,
+        bvein.cli.Command.Touch(opts) => run_touch(opts)?,
+        bvein.cli.Command.Help => bvein.effects.Terminal.print(bvein.cli.usage())?,
+        bvein.cli.Command.Version => bvein.effects.Terminal.print(bvein.cli.version_text())?,
+    }
+}
